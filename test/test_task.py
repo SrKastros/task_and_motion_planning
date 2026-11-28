@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
+import re
 
 import pytest
 
-from fadar_bartender.task import solve_task, validate_task
+from fadar_bartender.task import solve_orders, solve_task, validate_task
 
 PDDL = Path(__file__).resolve().parents[1] / 'pddl'
 
@@ -26,7 +28,7 @@ def test_required_retraction_and_fill():
 def test_disconnected_table_has_no_plan(tmp_path):
     unreachable = tmp_path / 'unreachable.pddl'
     original = (PDDL / 'serve-table2.pddl').read_text()
-    unreachable.write_text(original.replace('(connected home table2)', ''))
+    unreachable.write_text(re.sub(r'\(connected [^\s)]+ table2\)', '', original))
     with pytest.raises(ValueError, match='No symbolic plan'):
         solve_task(unreachable)
 
@@ -39,3 +41,28 @@ def test_symbolic_orders(count):
         f'glass{i}' for i in range(1, count + 1)
     }
     assert validate_task(actions, problem) == actions
+
+def test_orders_keep_the_requested_sequence_and_each_glass(tmp_path):
+    scene = json.loads((PDDL.parent / 'config/bar.json').read_text())
+    sections = ['table4-right', 'table2-left', 'table3-right', 'table1-left']
+    path = tmp_path / 'orders.pddl'
+    actions = solve_orders(scene, sections, problem_path=path)
+    assert validate_task(actions, path) == actions
+    serves = [step for step in actions if step['name'] == 'serve_order']
+    assert [(step['args'][1], step['args'][2]) for step in serves] == [
+        (f'glass{i}', section) for i, section in enumerate(sections, 1)]
+    delivered = set()
+    for step in actions:
+        if step['name'] == 'serve_order':
+            delivered.add(step['args'][1])
+        elif step['name'] == 'pick':
+            assert step['args'][2] not in delivered
+
+
+@pytest.mark.parametrize('sections', [[], ['prep-section1'], ['table5-left'],
+                                      ['table1-left', 'table1-left'],
+                                      ['table1-left', 'table2-left', 'table3-left', 'table4-left', 'table1-right']])
+def test_rejects_invalid_orders(sections):
+    scene = json.loads((PDDL.parent / 'config/bar.json').read_text())
+    with pytest.raises(ValueError):
+        solve_orders(scene, sections)

@@ -1,28 +1,23 @@
-# Validación del bartender en Jazzy
+# Validación del bar original en ROS 2 Jazzy
 
-En esta ejecución local, el pedido de la mesa 2 produjo 17 acciones PDDL y 20 segmentos de ejecución. La GUI de Kautham 5.4 reprodujo las dos recogidas y las dos liberaciones con el modelo FADAR. La comprobación geométrica recorrió 980 puntos y midió una inclinación máxima de 0,285° con el vaso sujeto.
+La referencia geométrica es la sala de `blender/madar_case.blend`. Las pruebas comparan la altura del mobiliario visible con la superficie de colisión en las ocho secciones de servicio, cuatro posiciones de preparación y cuatro posiciones de estantería. Verifican que la base de cada vaso cabe en el soporte físico. Las pruebas PDDL comprueban la secuencia de servicio de hasta cuatro vasos distintos. El ejecutor comprueba que la geometría corresponde a la distribución actual antes de enviar un movimiento.
 
-| Simulador | Planificador | Segmentos completados | Error del centro del vaso al soltarlo |
-|---|---|---:|---:|
-| MuJoCo | Kautham | 20 | 1.47 mm |
-| Gazebo | Kautham | 20 | 2.45 mm |
-| MuJoCo | MoveIt | 20 | 1.37 mm |
-| Gazebo | MoveIt | 20 | 3.36 mm |
+## Plan de dos pedidos
 
-El error es la distancia 3D entre la última pose publicada por el motor físico y el objetivo de la mesa 2, `[0.62, -0.92, 1.20]` m en `odom`. Cada prueba comenzó con el vaso libre en la estantería. El ejecutor verificó agarre, separación de los dedos, transporte, liberación en preparación y entrega final. Estos resultados corresponden a una ejecución por combinación. Los informes JSON de nuevas ejecuciones incluyen la trayectoria medida por segmento.
+El pedido `table1-left table4-right` envía el primer vaso a la mesa sur y el segundo a la mesa norte. En una ejecución local, Kautham produjo 39 acciones PDDL refinadas en 80 segmentos, con 5 567 puntos de trayectoria comprobados y una inclinación geométrica máxima del vaso transportado de 1,81°. El proceso nativo de planificación se cierra al terminar cada tramo. El contenedor de validación alcanzó 693 MiB de memoria durante la generación del plan.
 
-Para repetir la prueba completa, abre una escena nueva del backend, ejecuta el pedido y elige un archivo para los resultados. La [guía de ejecución](../README.md) incluye los comandos de las cuatro combinaciones.
-
-Para repetir las pruebas PDDL desde la raíz del workspace en el contenedor Jazzy:
+Para repetir las pruebas, desde la raíz del workspace dentro del contenedor Jazzy ejecuta lo siguiente.
 
 ```bash
 colcon build --packages-select fadar_bartender --symlink-install --cmake-args -DBUILD_TESTING=ON
+source install/setup.bash
 colcon test --packages-select fadar_bartender
 colcon test-result --test-result-base build/fadar_bartender --verbose
+ros2 run fadar_bartender plan --serve table1-left table4-right
 ```
 
-La comprobación PDDL incluye el pedido de mesa 2, la retracción del brazo y el llenado obligatorios, una mesa inaccesible y las variantes simbólicas de tres y cuatro pedidos. Para inspeccionar uno de esos planes:
+Los resultados simbólicos y geométricos quedan en `~/fadar-bartender-plan`. Para examinar solo el ejemplo simbólico de cuatro pedidos puedes ejecutar `python3 -m fadar_bartender.task --problem "$(ros2 pkg prefix --share fadar_bartender)/pddl/serve-4-tables.pddl"`.
 
-```bash
-python3 -m fadar_bartender.task --problem "$(ros2 pkg prefix --share fadar_bartender)/pddl/serve-3-tables.pddl"
-```
+## Comprobar las entregas físicas
+
+Arranca una escena nueva por prueba y sigue los comandos de la [guía de ejecución](../README.md). Añade `gui:=false` para probar sin ventana. El ejecutor comprueba el agarre, la inclinación durante el transporte y la posición medida de cada vaso al soltarlo. Tras servir el último pedido vuelve a medir los vasos anteriores. El JSON contiene `passed`, la lista de `deliveries` con el error de posición en metros y los resultados por segmento. Por defecto se guarda junto al plan.

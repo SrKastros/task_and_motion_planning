@@ -1,4 +1,4 @@
-"""Launch FADAR with a free glass, counter geometry and simulation trajectory controllers."""
+"""Launch FADAR with the original bar, four free glasses and trajectory controllers."""
 
 import os
 from pathlib import Path

@@ -10,16 +10,20 @@ import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from fadar_bartender.geometry import plan
-from fadar_bartender.task import solve_task
+from fadar_bartender.task import solve_orders
 
 
 def main():
+    scene_file = Path(get_package_share_directory("fadar_bartender")) / "config/bar.json"
+    scene = json.loads(scene_file.read_text())
+    serving_sections = sorted(section for section in scene["sections"] if section.startswith("table"))
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serve", action="extend", nargs="+", choices=serving_sections,
+                        help="Delivery sections in order, one glass per section (default: table2-left)")
     parser.add_argument(
         "--output", type=Path, default=Path.home() / "fadar-bartender-plan"
     )
     args = parser.parse_args()
-    scene = Path(get_package_share_directory("fadar_bartender")) / "config/bar.json"
     out = args.output.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     # The URDF mesh filenames are relative to this directory. Keep the staging
@@ -30,12 +34,16 @@ def main():
     ):
         fcntl.flock(lock, fcntl.LOCK_EX)
         work = Path(temp)
-        actions = solve_task()
+        destinations = args.serve or ["table2-left"]
+        try:
+            actions = solve_orders(scene, destinations, problem_path=work/"orders.pddl")
+        except ValueError as exc:
+            parser.error(str(exc))
         (work / "symbolic.json").write_text(
-            json.dumps({"actions": actions}, indent=2) + "\n"
+            json.dumps({"destinations": destinations, "actions": actions}, indent=2) + "\n"
         )
         try:
-            result = plan(json.loads(scene.read_text()), actions, work)
+            result = plan(scene, actions, work)
         except Exception:
             if (work / "kautham.log").is_file():
                 shutil.copyfile(work / "kautham.log", out / "kautham-failure.log")

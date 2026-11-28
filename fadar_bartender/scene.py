@@ -25,69 +25,89 @@ def element(parent, tag, text=None, **attributes):
     return node
 
 
-def add_mujoco(root, bar, glass_mesh):
+def add_mujoco(root, bar, glass_mesh, environment_mesh):
     world = root.find("worldbody")
+    assets = root.find("asset")
+    element(assets, "mesh", name="original_bar", file=str(environment_mesh))
+    element(
+        world,
+        "geom",
+        name="original_bar_visual",
+        type="mesh",
+        mesh="original_bar",
+        contype="0",
+        conaffinity="0",
+        rgba=".65 .58 .49 1",
+    )
     for item in bar["fixtures"]:
         element(
             world,
             "geom",
             name=item["name"],
             type="box",
-            rgba=numbers(item["rgba"]),
+            group="3",
+            rgba="0 0 0 0",
             pos=numbers(item["center"]),
             size=numbers(x / 2 for x in item["size"]),
         )
     glass = bar["glass"]
     radius, height = glass["radius"], glass["height"]
-    center = bar["sections"][glass["initial_section"]]["center"]
-    body = element(world, "body", name=glass["name"], pos=numbers(center))
-    element(body, "freejoint", name="glass_free")
     element(
-        body,
-        "geom",
-        type="cylinder",
-        name="glass_collision",
-        mass="0.06",
-        size=numbers([radius, height / 2]),
-        group="3",
-        rgba="0 0 0 0",
-    )
-    element(
-        root.find("asset"),
+        assets,
         "mesh",
         name="bar_glass",
         file=str(glass_mesh),
         scale=numbers([2 * radius, 2 * radius, height]),
     )
-    element(
-        body,
-        "geom",
-        mesh="bar_glass",
-        type="mesh",
-        mass="0",
-        contype="0",
-        conaffinity="0",
-        rgba=".18 .75 .91 .88",
-    )
-    # The two sites coincide for a vertical grasp: TCP +Z points down.
-    element(
-        body,
-        "site",
-        name="glass_grasp_site",
-        pos=numbers([0, 0, glass["grasp_offset_z"]]),
-        quat="0 1 0 0",
-        size=".001",
-        rgba="0 0 0 0",
-    )
-    element(
-        root.find("equality"),
-        "weld",
-        name="bartender_grasp",
-        active="false",
-        site1="left_fr3v2_hand_tcp_site",
-        site2="glass_grasp_site",
-        solref=".01 1",
-    )
+    home = root.find("keyframe/key[@name='home']")
+    free_joint_positions = []
+    for instance in bar["glasses"]:
+        name = instance["name"]
+        center = bar["sections"][instance["initial_section"]]["center"]
+        body = element(world, "body", name=name, pos=numbers(center))
+        element(body, "freejoint", name=name + "_free")
+        element(
+            body,
+            "geom",
+            type="cylinder",
+            name=name + "_collision",
+            mass="0.06",
+            size=numbers([radius, height / 2]),
+            group="3",
+            rgba="0 0 0 0",
+        )
+        element(
+            body,
+            "geom",
+            mesh="bar_glass",
+            type="mesh",
+            mass="0",
+            contype="0",
+            conaffinity="0",
+            rgba=".18 .75 .91 .88",
+        )
+        # Vertical grasp: TCP +Z points down, the glass's local +Z points up.
+        site = name + "_grasp_site"
+        element(
+            body,
+            "site",
+            name=site,
+            pos=numbers([0, 0, glass["grasp_offset_z"]]),
+            quat="0 1 0 0",
+            size=".001",
+            rgba="0 0 0 0",
+        )
+        element(
+            root.find("equality"),
+            "weld",
+            name=name + "_weld",
+            active="false",
+            site1="left_fr3v2_hand_tcp_site",
+            site2=site,
+            solref=".01 1",
+        )
+        free_joint_positions.extend([*center, 1, 0, 0, 0])
+    home.set("qpos", home.get("qpos") + " " + numbers(free_joint_positions))
     # Controller activation can take several simulated seconds. Hold the arms
     # at the keyframe until both trajectory controllers capture their references.
     for side in ("left", "right"):
@@ -105,9 +125,8 @@ def add_mujoco(root, bar, glass_mesh):
                 solref=".002 1",
                 solimp=".9999 .9999 .001",
             )
-    key = root.find("keyframe/key[@name='home']")
-    key.set("qpos", key.get("qpos") + " " + numbers([*center, 1, 0, 0, 0]))
-    root.find("statistic").attrib.update(center="0.25 0 0.8", extent="2.8")
+    root.find("statistic").attrib.update(center="0.1 0 .85", extent="4.7")
+    root.find("visual/global").attrib.update(elevation="-55", azimuth="45")
 
 
 def gz_shape(link, kind, name, form, dimensions, color=None):
@@ -121,19 +140,10 @@ def gz_shape(link, kind, name, form, dimensions, color=None):
             element(material, tag, numbers(color))
 
 
-def add_gazebo(root, bar, glass_mesh):
-    world = root.find("world")
-    for item in bar["fixtures"]:
-        model = element(world, "model", name=item["name"])
-        element(model, "static", "true")
-        element(model, "pose", numbers([*item["center"], 0, 0, 0]))
-        link = element(model, "link", name="body")
-        dims = {"size": numbers(item["size"])}
-        gz_shape(link, "collision", "box", "box", dims)
-        gz_shape(link, "visual", "surface", "box", dims, item["rgba"])
+def add_gazebo_glass(world, instance, bar, glass_mesh):
     glass = bar["glass"]
-    center = bar["sections"][glass["initial_section"]]["center"]
-    model = element(world, "model", name=glass["name"])
+    center = bar["sections"][instance["initial_section"]]["center"]
+    model = element(world, "model", name=instance["name"])
     element(model, "pose", numbers([*center, 0, 0, 0]))
     link = element(model, "link", name="glass")
     radius, height, mass = glass["radius"], glass["height"], 0.06
@@ -164,13 +174,37 @@ def add_gazebo(root, bar, glass_mesh):
         },
         [0.18, 0.75, 0.91, 0.88],
     )
+
+
+def add_gazebo(root, bar, glass_mesh, environment_mesh):
+    world = root.find("world")
+    model = element(world, "model", name="original_bar")
+    element(model, "static", "true")
+    link = element(model, "link", name="bar")
+    gz_shape(
+        link,
+        "visual",
+        "original_bar_visual",
+        "mesh",
+        {"uri": environment_mesh.as_uri()},
+        [0.65, 0.58, 0.49, 1],
+    )
+    for item in bar["fixtures"]:
+        collision = element(link, "collision", name=item["name"])
+        element(collision, "pose", numbers([*item["center"], 0, 0, 0]))
+        shape = element(element(collision, "geometry"), "box")
+        element(shape, "size", numbers(item["size"]))
+    for instance in bar["glasses"]:
+        add_gazebo_glass(world, instance, bar, glass_mesh)
     plugin = (
         Path(get_package_prefix("fadar_bartender")) / "lib/libbartender_gazebo_glass.so"
     )
     grasp_plugin = element(
         world, "plugin", name="fadar_bartender::GazeboGlass", filename=str(plugin)
     )
-    element(grasp_plugin, "grasp_offset_z", glass["grasp_offset_z"])
+    element(grasp_plugin, "grasp_offset_z", bar["glass"]["grasp_offset_z"])
+    for instance in bar["glasses"]:
+        element(grasp_plugin, "glass_name", instance["name"])
 
 
 def prepare(engine, cache, gui):
@@ -180,11 +214,16 @@ def prepare(engine, cache, gui):
     manifest = json.loads(original.read_text())
     bar_path = SHARE / "config/bar.json"
     glass_mesh = (SHARE / "meshes/glass.stl").resolve()
+    bar = json.loads(bar_path.read_text())
+    environment_mesh = (SHARE / bar["environment_mesh"]).resolve(strict=True)
     signature = hashlib.sha256(
         original.read_bytes()
         + Path(__file__).read_bytes()
         + bar_path.read_bytes()
         + str(glass_mesh).encode()
+        + str(environment_mesh).encode()
+        + glass_mesh.read_bytes()
+        + environment_mesh.read_bytes()
     ).hexdigest()[:16]
     out = Path(cache).expanduser().resolve() / ("bartender_" + signature)
     out.mkdir(parents=True, exist_ok=True)
@@ -193,13 +232,12 @@ def prepare(engine, cache, gui):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if result.exists():
             return result
-        bar = json.loads(bar_path.read_text())
         scene = ET.parse(manifest["scene"]).getroot()
         description = ET.parse(manifest["urdf"]).getroot()
         config = yaml.safe_load(Path(manifest["controllers"]).read_text())
         world_path = out / Path(manifest["scene"]).name
         if engine == "mujoco":
-            add_mujoco(scene, bar, glass_mesh)
+            add_mujoco(scene, bar, glass_mesh, environment_mesh)
             description.find(".//hardware/param[@name='mujoco_model']").text = str(
                 world_path
             )
@@ -207,7 +245,7 @@ def prepare(engine, cache, gui):
                 "type": "fadar_bartender/MujocoGlass"
             }
         else:
-            add_gazebo(scene, bar, glass_mesh)
+            add_gazebo(scene, bar, glass_mesh, environment_mesh)
             scene.find(
                 ".//plugin[@name='gz_ros2_control::GazeboSimROS2ControlPlugin']/parameters"
             ).text = str(out / "controllers.yaml")

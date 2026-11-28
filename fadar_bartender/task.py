@@ -7,6 +7,8 @@ import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
+import re
+import tempfile
 
 
 def _pddl_files(domain, problem):
@@ -77,6 +79,82 @@ def _run_task(domain, problem, actions):
         missing = ', '.join(sorted(task.goals - state))
         raise ValueError(f'Plan ended without reaching {missing}')
     return actions
+
+
+def order_problem(scene, destinations):
+    """Build a typed STRIPS problem for an ordered list of original bar sections."""
+    inventory = scene['glasses']
+    sections = scene['sections']
+    tables = [name for name in scene['stations'] if re.fullmatch(r'table[1-4]', name)]
+    targets = {name for name, data in sections.items()
+               if data['station'] in tables and name in (data['station'] + '-left', data['station'] + '-right')}
+    if not destinations or len(destinations) > len(inventory):
+        raise ValueError(f'Choose between 1 and {len(inventory)} service sections')
+    if len(set(destinations)) != len(destinations):
+        raise ValueError('Each glass needs its own service section')
+    for section in destinations:
+        if section not in targets:
+            raise ValueError(f'Unknown service section {section!r}. Choose from {", ".join(sorted(targets))}')
+
+    slots = [item['initial_section'] for item in inventory]
+    prep = 'prep-section1'
+    if prep not in sections or sections[prep]['station'] != 'preparation-table':
+        raise ValueError('The original preparation counter requires prep-section1')
+    if len(set(slots)) != len(slots) or any(sections[s]['station'] != 'shelf' for s in slots):
+        raise ValueError('Each glass requires a distinct slot on the shelf')
+
+    names = [item['name'] for item in inventory]
+    locations = ['home', 'shelf', *tables]
+    orders = [f'order{i+1}' for i in range(len(destinations))]
+    facts = ['(at fadar home)', '(arm-retracted left-hand)', '(arm-retracted right-hand)',
+             '(free-hand left-hand)', '(free-hand right-hand)', f'(enabled {names[0]})']
+    # Keep the navigation graph of the original travel-to-shelf problem.
+    edges = [('home', 'shelf'), ('shelf', 'preparation-table')]
+    edges.extend(('home', table) for table in tables)
+    edges.extend((a, b) for i, a in enumerate(tables) for b in tables[i+1:])
+    for a, b in edges:
+        facts.extend([f'(connected {a} {b})', f'(connected {b} {a})'])
+    for section, data in sections.items():
+        facts.append(f"(section-of {section} {data['station']})")
+        if section in {*slots, *targets, prep}:
+            facts.append(f'(can-reach left-hand {section})')
+        if section not in slots:
+            facts.append(f'(section-free {section})')
+    for name, slot in zip(names, slots):
+        facts.extend([f'(obj-at {name} {slot})', f'(glass-empty {name})'])
+    goals = []
+    for i, (name, section, order) in enumerate(zip(names, destinations, orders)):
+        facts.extend([f'(placement {name} {prep})', f'(placement {name} {section})',
+                      f'(requested {order} {name} {section})'])
+        if i:
+            facts.extend([f'(next-order {orders[i-1]} {order})', f'(pending {order})'])
+        goals.extend([f'(served {order})', f'(obj-at {name} {section})', f'(glass-filled {name})'])
+
+    objects = ['fadar - robot', ' '.join(locations) + ' - location',
+               ' '.join(sections) + ' - section', ' '.join(names) + ' - glass',
+               ' '.join(orders) + ' - order']
+    lines = ['; FADAR in the original MADAR bar. Locations and left/right service sections',
+             '; follow the travel-to-shelf problem. Each placed order keeps its own glass.',
+             '(define (problem bartender-orders)', '  (:domain fadar-bartender)', '  (:objects']
+    lines.extend('    ' + obj for obj in objects)
+    lines.extend(['  )', '  (:init'])
+    lines.extend('    ' + fact for fact in facts)
+    lines.extend(['  )', '  (:goal (and'])
+    lines.extend('    ' + goal for goal in goals)
+    return '\n'.join([*lines, '  )))', ''])
+
+
+def solve_orders(scene, destinations, *, problem_path=None):
+    """Solve requests in order and retain every previously served glass at its goal."""
+    problem = order_problem(scene, destinations)
+    if problem_path is not None:
+        path = Path(problem_path)
+        path.write_text(problem)
+        return solve_task(path)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'orders.pddl'
+        path.write_text(problem)
+        return solve_task(path)
 
 
 def solve_task(problem=None, *, domain=None):

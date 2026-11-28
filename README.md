@@ -1,55 +1,64 @@
-# FADAR bartender
+# FADAR bartender en el bar de MADAR
 
-FADAR recoge un vaso de la estantería con la mano izquierda, lo deja en la estación de preparación, vuelve a recogerlo y lo entrega en la mesa 2. Pyperplan resuelve la tarea PDDL. Kautham calcula las trayectorias con el modelo de FADAR y OMPL RRTConnect. MuJoCo y Gazebo ejecutan esas trayectorias con el robot y el vaso en la misma escena.
+FADAR sirve de uno a cuatro pedidos en el escenario original de Blender. Hay cuatro mesas con dos secciones por mesa, dos alturas de estantería, cuatro vasos y una estación de preparación. Cada pedido recibe un vaso distinto. El plan acaba con todos los vasos pedidos sobre sus respectivas mesas.
 
-La adaptación conserva el pedido activo del bartender de MADAR y la malla original del vaso. El mobiliario se ha reducido a las tres estaciones que intervienen en ese pedido y sus alturas se han recalibrado para la Franka Duo. La preparación marca el vaso como lleno cuando está suelto en la estación. La simulación física cubre la manipulación y el transporte del vaso. [Escenario MADAR](https://github.com/SrKastros/task_and_motion_planning/tree/3f3290cda8b8266d67e83ae334e236732569dcd3/ktmpb/ktmpb_interfaces/demos/OMPL_geo_demos/madar_bar) · [Malla original](https://github.com/SrKastros/task_and_motion_planning/blob/3f3290cda8b8266d67e83ae334e236732569dcd3/ktmpb/ktmpb_interfaces/demos/models/obstacles/madar_bar/Glass.stl)
+![Distribución del bar en coordenadas de odometría y secciones de entrega](docs/bar-layout.png)
 
-![FADAR ante la estantería, la estación de preparación y la mesa 2 en Kautham](docs/kautham-bartender.png)
+Por ejemplo, `1L` corresponde a `table1-left`, y `4R` a `table4-right`. En la estantería, los vasos 1 y 2 comienzan en la balda superior y los vasos 3 y 4 en la inferior. Las superficies de servicio siguen el contorno del mobiliario original.
 
 ## Preparar el entorno
 
-Desde el host, abre el entorno de [FADAR](https://gitioc.upc.edu/robots/fadar/fadar_ws_setup/-/tree/bringup). El setup importa este paquete en `src/external/fadar_bartender` y lo compila.
+En el host abre el entorno Jazzy desde el setup de FADAR.
 
 ```bash
 cd ~/ws_fadar/src/fadar_ws_setup
 source ship.sh jazzy
 ```
 
-Ejecuta los pasos siguientes **dentro de Terminator**. Si la terminal ya estaba abierta al compilar, vuelve a cargar el entorno con `source "$FADAR_WORKSPACE/install/setup.bash"` en Jazzy. En cada terminal de la demostración usa el mismo dominio ROS local. Así el tráfico de control se queda en esta PC.
+En cada terminal de la demostración carga el workspace y elige el mismo dominio local.
 
 ```bash
+source "$FADAR_WORKSPACE/install/setup.bash"
 unset CYCLONEDDS_URI ROS_STATIC_PEERS
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_DOMAIN_ID=71
 ```
 
-## Ver el plan en Kautham
+## Elegir las mesas y ver el plan
 
 ```bash
-ros2 run fadar_bartender plan
+ros2 run fadar_bartender plan --serve table1-left table4-right
+```
+
+Puedes combinar hasta cuatro destinos distintos entre `table1-left`, `table1-right`, `table2-left`, `table2-right`, `table3-left`, `table3-right`, `table4-left` y `table4-right`. El orden de los argumentos es el orden de servicio. Sin `--serve` se conserva el pedido original de un vaso en `table2-left`.
+
+La planificación termina antes de abrir el visor y comprueba las colisiones con el mobiliario, los demás vasos y el vaso transportado. Cada tramo usa un proceso de Kautham que se cierra antes de comenzar el siguiente para liberar la memoria del modelo. Puedes reutilizar el plan generado cada vez que quieras reproducir esos pedidos.
+
+```bash
 kautham-gui
 ```
 
-1. Pulsa **Ctrl+O** y abre `~/fadar-bartender-plan/problem.xml`. Aparecen FADAR, el vaso y las tres superficies.
-2. Selecciona **WSpace** y la pestaña vertical **ompl RRTConnect Planner**. Pulsa **Load TaskFile** y abre `~/fadar-bartender-plan/task.xml`. Pulsa **Start Move** para reproducir los recorridos y los dos transportes del vaso.
+1. Pulsa **Ctrl+O** y abre `~/fadar-bartender-plan/problem.xml`.
+2. Selecciona **WSpace** y la pestaña vertical **ompl RRTConnect Planner**.
+3. Pulsa **Load TaskFile**, abre `~/fadar-bartender-plan/task.xml` y pulsa **Start Move**.
 
-Los XML se generan en la propia máquina porque resuelven las mallas de la descripción de FADAR instalada. El directorio también contiene `symbolic.json` con las acciones PDDL, `geometry.json` con los objetivos de los controladores en unidades físicas y las consultas geométricas por movimiento. Puedes cambiar el directorio con `ros2 run fadar_bartender plan --output RUTA`.
+El directorio contiene el PDDL concreto de los pedidos (`orders.pddl`), las acciones simbólicas (`symbolic.json`), las consultas geométricas y los puntos de trayectoria (`geometry.json`). Puedes elegir otro directorio con `--output RUTA`. Regenera el plan tras cambiar la distribución o las coordenadas.
 
-## Ejecutar el pedido en MuJoCo o Gazebo
+## Ejecutarlo en un simulador
 
-Genera el plan una vez. Elige un simulador y ejecuta el lanzamiento en la **terminal 1**. El visor se abre por defecto.
+Cierra el visor de Kautham cuando termines de comprobar el plan. Elige una fila y usa dos terminales del contenedor.
 
-| Simulador | Terminal 1 | Terminal 2 |
+| Simulador | Terminal 1, abrir el escenario | Terminal 2, servir los pedidos |
 |---|---|---|
 | MuJoCo | `ros2 launch fadar_bartender bar.launch.py backend:=mujoco` | `ros2 run fadar_bartender execute --backend mujoco` |
 | Gazebo | `ros2 launch fadar_bartender bar.launch.py backend:=gazebo` | `ros2 run fadar_bartender execute --backend gazebo` |
 
-Al terminar, el vaso queda en la mesa 2. El ejecutor imprime el error de entrega en metros y guarda las posiciones medidas en `~/fadar-bartender-plan/mujoco-kautham.json` o `gazebo-kautham.json`. Para repetir el pedido o cambiar de simulador, cierra el lanzamiento con **Ctrl+C** y abre una escena nueva con el vaso en la estantería. Para trabajar sin visor añade `gui:=false`. Si elegiste otro directorio al planificar, pasa `--plan RUTA/geometry.json` al ejecutor. La opción `--output ARCHIVO.json` elige el informe.
+El visor se abre por defecto. Para ejecutar sin ventana usa `gui:=false`. Cuando cambies de simulador o quieras repetir los pedidos, cierra el lanzamiento con **Ctrl+C** y abre una escena nueva con los cuatro vasos en sus baldas. Para ejecutar un plan guardado en otra ruta añade `--plan RUTA/geometry.json`.
 
-![Visor de MuJoCo con FADAR y el vaso azul en la estantería](docs/mujoco-bartender.png)
+El ejecutor compara la posición publicada por el motor físico con la sección solicitada para cada vaso y comprueba al final que los pedidos anteriores siguen en sus mesas. El informe JSON se guarda junto a `geometry.json`. La opción `--output ARCHIVO.json` permite elegir su ubicación.
 
 ## Variante MoveIt
 
-MoveIt usa las mismas estaciones, objeto y objetivos articulares. El ejecutor incorpora el mobiliario y el vaso a la escena de planificación, actualiza el objeto adjunto y vigila su pose durante el transporte. Arranca una escena nueva y elige el mismo backend en ambas terminales.
+Abre una escena nueva e indica el mismo backend en ambas terminales.
 
 ```bash
 # Terminal 1
@@ -58,20 +67,13 @@ ros2 launch fadar_bartender bar.launch.py backend:=mujoco moveit:=true
 ros2 run fadar_bartender execute --backend mujoco --planner moveit
 ```
 
-Para Gazebo sustituye `mujoco` por `gazebo` en ambos comandos. Añade `rviz:=true` al lanzamiento de MoveIt para inspeccionar su escena además del visor del simulador.
+Para Gazebo sustituye `mujoco` por `gazebo` en ambos comandos. MoveIt recibe las superficies y los cuatro vasos, adjunta a la mano el vaso recogido y actualiza su pose al soltarlo.
 
-## Escena, agarre y control
+## Escenario, secciones y control
 
-| Archivo | Qué controla |
-|---|---|
-| [config/bar.json](config/bar.json) | Centros de objetos y superficies en `odom`, alturas, dimensiones, poses de estacionamiento y punto de contacto del vaso. Las longitudes están en metros. |
-| [pddl](pddl) | Dominio STRIPS, pedido de la mesa 2 y problemas simbólicos adicionales de tres y cuatro pedidos. La escena ejecutable corresponde a `serve-table2.pddl`. |
-| [geometry.py](fadar_bartender/geometry.py) | Cinemática directa e inversa del URDF instalado, consultas de colisión, trayectorias y exportación al visor de Kautham. |
-| [scene.py](fadar_bartender/scene.py) | Generación de MJCF y SDF sobre los modelos mantenidos por FADAR. La colisión del vaso usa un cilindro y su aspecto procede de la malla original. |
-| [execution.py](fadar_bartender/execution.py) | Envío de trayectorias, comprobación de articulaciones y odometría, apertura y cierre de la mano, seguimiento y entrega medida. |
+- **Fuentes de Blender.** Se conservan los archivos de la sala y de la botella del proyecto MADAR. Desde la raíz de este paquete puedes regenerar la malla visual con `blender -b --python blender/export_bar.py` en Blender 4.2 o posterior. Las copias están en [blender](blender). [Proyecto original](https://github.com/SrKastros/task_and_motion_planning/tree/3f3290cda8b8266d67e83ae334e236732569dcd3)
+- **Poses y colisiones.** El mobiliario conserva su distribución y escala en metros. Kautham, MuJoCo y Gazebo muestran la misma malla. Los planificadores y los motores comparten los volúmenes de colisión de los tableros, paredes, patas y separadores. Las posiciones de servicio y estacionamiento se han calculado para que FADAR alcance cada sección con su mano izquierda. [Configuración del bar](config/bar.json)
+- **Pedidos.** El PDDL conserva las estaciones y sus conexiones. El vaso vacío pasa de su balda a `prep-section1`, se prepara y se transporta a la sección elegida. El llenado es un cambio de estado simbólico. La recogida, el transporte y la liberación se ejecutan en el simulador. [Dominio y problemas PDDL](pddl)
+- **Control.** La base se controla en `odom` con `planar_base/x`, `planar_base/y` y `planar_base/theta` (metros, metros y radianes). El brazo usa los siete nombres `left_fr3v2_joint1` a `left_fr3v2_joint7` en radianes. El punto de agarre está 25 mm por encima del centro del vaso. MuJoCo utiliza una restricción de soldadura y Gazebo una unión fija desmontable. Cada vaso publica su pose independiente en `/bartender/glassN/pose`. [Ejecución](fadar_bartender/execution.py)
 
-La plataforma usa `planar_base/x`, `planar_base/y` y `planar_base/theta` en metros, metros y radianes. El giro positivo sigue la convención ROS alrededor de +Z. Los siete valores del brazo se envían por nombre como `left_fr3v2_joint1` a `left_fr3v2_joint7` en radianes. La anchura de la mano es la apertura total entre dedos. Las coordenadas normalizadas de Kautham se convierten antes de enviar una orden a ROS.
-
-El vaso mide 50 mm de diámetro y 100 mm de altura. La pinza toma el vaso 25 mm por encima de su centro. MuJoCo activa una restricción de soldadura y Gazebo crea una unión fija desmontable cuando el TCP medido llega a la banda de agarre. Al soltarlo, el vaso vuelve a quedar libre bajo gravedad. El informe compara el centro publicado por el motor en `/bartender/glass_pose` con el centro de entrega en `odom`. La base usa el modo cinemático del simulador con odometría realimentada. Ambos brazos y la mano utilizan los controladores de trayectoria y de pinza simulados.
-
-Las [pruebas y mediciones en Jazzy](test/README.md) incluyen las cuatro entregas y los comandos para repetir la validación.
+La [validación en Jazzy](test/README.md) detalla las pruebas de la geometría y de las entregas.

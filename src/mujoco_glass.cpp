@@ -1,4 +1,8 @@
+#include "glass_topics.hpp"
+
+#include <algorithm>
 #include <array>
+#include <map>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -17,15 +21,15 @@ namespace fadar_bartender
 class MujocoGlass final : public mujoco_ros2_control_plugins::MuJoCoROS2ControlPluginBase
 {
   using Controllers = controller_manager_msgs::srv::ListControllers;
-  using Trigger = std_srvs::srv::Trigger;
+  struct Glass {
+    int body, band, weld;
+    GlassTopics topics;
+  };
 public:
   bool init(rclcpp::Node::SharedPtr, const mjModel* model, mjData* data) override
   {
-    glass_ = mj_name2id(model, mjOBJ_BODY, "glass1");
     tcp_ = mj_name2id(model, mjOBJ_SITE, "left_fr3v2_hand_tcp_site");
-    band_ = mj_name2id(model, mjOBJ_SITE, "glass_grasp_site");
-    weld_ = mj_name2id(model, mjOBJ_EQUALITY, "bartender_grasp");
-    if (glass_ < 0 || tcp_ < 0 || band_ < 0 || weld_ < 0) {
+    if (tcp_ < 0) {
       return false;
     }
     size_t index = 0;
@@ -43,28 +47,25 @@ public:
     node_ = std::make_shared<rclcpp::Node>(
       "bartender_mujoco_glass", rclcpp::NodeOptions().use_global_arguments(false));
     controllers_ = node_->create_client<Controllers>("/controller_manager/list_controllers");
-    pose_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>("/bartender/glass_pose", 5);
-    grasp_ = node_->create_service<Trigger>("/bartender/grasp",
-      [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr res) {
-        if (data_->eq_active[weld_]) {
-          res->message = "Glass is already attached";
-          return;
-        }
-        const auto* center = data_->site_xpos + 3 * band_;
-        const auto* tcp = data_->site_xpos + 3 * tcp_;
-        const double error = mju_dist3(center, tcp);
-        res->success = error <= 0.035;
-        if (res->success) {
-          data_->eq_active[weld_] = 1;
-        }
-        res->message = "TCP to grasp site: " + std::to_string(error) + " m";
-      });
-    release_ = node_->create_service<Trigger>("/bartender/release",
-      [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr res) {
-        res->success = data_->eq_active[weld_];
-        data_->eq_active[weld_] = 0;
-        res->message = res->success ? "Released glass" : "No glass attached";
-      });
+    for (int body = 1; body < model->nbody; ++body) {
+      const char* body_name = mj_id2name(model, mjOBJ_BODY, body);
+      if (!body_name) continue;
+      const std::string name(body_name);
+      const int band = mj_name2id(model, mjOBJ_SITE, (name + "_grasp_site").c_str());
+      if (band < 0) continue;
+      const int weld = mj_name2id(model, mjOBJ_EQUALITY, (name + "_weld").c_str());
+      if (weld < 0) return false;
+      auto& glass = glasses_.emplace(name, Glass{body, band, weld, {}}).first->second;
+      glass.topics.configure(*node_, name,
+        [this, name](Trigger::Response& res) { grasp(glasses_.at(name), res); },
+        [this, name](Trigger::Response& res) {
+          const auto id = glasses_.at(name).weld;
+          res.success = data_->eq_active[id];
+          data_->eq_active[id] = 0;
+          res.message = res.success ? "Released " + name : name + " is already free";
+        });
+    }
+    if (glasses_.empty()) return false;
     executor_.add_node(node_);
     return true;
   }
@@ -101,19 +102,21 @@ public:
           }
         });
     }
-    geometry_msgs::msg::PoseStamped msg;
-    msg.header.frame_id = "odom";
-    msg.header.stamp = rclcpp::Time(static_cast<int64_t>(data->time * 1e9));
-    const auto* pos = data->xpos + 3 * glass_;
-    const auto* quat = data->xquat + 4 * glass_;
-    msg.pose.position.x = pos[0];
-    msg.pose.position.y = pos[1];
-    msg.pose.position.z = pos[2];
-    msg.pose.orientation.w = quat[0];
-    msg.pose.orientation.x = quat[1];
-    msg.pose.orientation.y = quat[2];
-    msg.pose.orientation.z = quat[3];
-    pose_->publish(msg);
+    for (const auto& [name, glass] : glasses_) {
+      geometry_msgs::msg::PoseStamped msg;
+      msg.header.frame_id = "odom";
+      msg.header.stamp = rclcpp::Time(static_cast<int64_t>(data->time * 1e9));
+      const auto* pos = data->xpos + 3 * glass.body;
+      const auto* quat = data->xquat + 4 * glass.body;
+      msg.pose.position.x = pos[0];
+      msg.pose.position.y = pos[1];
+      msg.pose.position.z = pos[2];
+      msg.pose.orientation.w = quat[0];
+      msg.pose.orientation.x = quat[1];
+      msg.pose.orientation.y = quat[2];
+      msg.pose.orientation.z = quat[3];
+      glass.topics.publish(msg);
+    }
   }
 
   void on_reset(mjData*) override
@@ -128,14 +131,26 @@ public:
       executor_.remove_node(node_);
     }
     controllers_.reset();
-    grasp_.reset();
-    release_.reset();
-    pose_.reset();
+    glasses_.clear();
     node_.reset();
     data_ = nullptr;
   }
 private:
-  int glass_{-1}, tcp_{-1}, band_{-1}, weld_{-1};
+  void grasp(const Glass& glass, Trigger::Response& res)
+  {
+    const bool busy = std::any_of(glasses_.begin(), glasses_.end(),
+      [this](const auto& entry) { return data_->eq_active[entry.second.weld]; });
+    if (busy) {
+      res.message = "The hand already holds a glass";
+      return;
+    }
+    const double error = mju_dist3(data_->site_xpos + 3 * glass.band, data_->site_xpos + 3 * tcp_);
+    res.success = error <= 0.035;
+    if (res.success) data_->eq_active[glass.weld] = 1;
+    res.message = "TCP to grasp site: " + std::to_string(error) + " m";
+  }
+  int tcp_{-1};
+  std::map<std::string, Glass> glasses_;
   std::array<int, 14> startup_holds_{};
   bool holding_home_{true}, request_pending_{false};
   double last_{-1.0}, next_check_{0.0};
@@ -143,8 +158,6 @@ private:
   mjData* data_{nullptr};
   rclcpp::executors::SingleThreadedExecutor executor_;
   rclcpp::Node::SharedPtr node_;
-  rclcpp::Service<Trigger>::SharedPtr grasp_, release_;
-  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_;
 };
 }  // namespace fadar_bartender
 

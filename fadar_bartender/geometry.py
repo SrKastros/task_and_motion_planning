@@ -12,7 +12,7 @@ import numpy as np
 import rclpy
 import xacro
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
-from fadar_bartender import CARRY_TILT_LIMIT
+from fadar_bartender import CARRY_TILT_LIMIT, scene_signature
 from fadar_kautham.model import ARMS, BASE, NAMES, create_problem, normalize, origin, rotation, validate_path
 from kautham_ros_interfaces import srv
 from rclpy.context import Context
@@ -24,7 +24,6 @@ HOME = [0., 0., 0., -1.57079, 0., 1.57079, -.7853]
 ARM = ARMS['left']
 TCP = 'left_fr3v2_hand_tcp'
 WRIST = 'left_fr3v2_link7'  # The fixed hand and fingers merge into this link.
-CLEARANCE = .10
 POSE_TOLERANCE = .002
 
 
@@ -88,9 +87,9 @@ def _kautham_server(output):
     executor.add_node(node)
     clients = {}
     try:
-        with (output / 'kautham.log').open('w') as log, subprocess.Popen(
+        with (output / 'kautham.log').open('a') as log, subprocess.Popen(
             [str(exe), '--ros-args', '-r', '__ns:=' + space], stdout=log,
-            stderr=subprocess.STDOUT, start_new_session=True,
+            stderr=subprocess.STDOUT,
         ) as process:
             try:
                 def call(service, name=None, **fields):
@@ -124,29 +123,34 @@ def _kautham_server(output):
         context.shutdown()
 
 
-def _object_urdf(path, name, shape, dimensions, color, contact_margin=0.):
+def _glass_model(path, name, glass):
     root = ET.Element('robot', name=name)
     link = ET.SubElement(root, 'link', name=name)
-    for tag in ('visual', 'collision'):
-        body = ET.SubElement(link, tag)
-        geometry = ET.SubElement(body, 'geometry')
-        if shape == 'box':
-            ET.SubElement(geometry, 'box', size=_numbers(dimensions))
-        elif tag == 'visual':
-            radius, height = dimensions
-            mesh = Path(get_package_share_directory('fadar_bartender')) / 'meshes/glass.stl'
-            shutil.copyfile(mesh, path / 'bartender_glass.stl')
-            ET.SubElement(geometry, 'mesh', filename='bartender_glass.stl',
-                          scale=_numbers([2 * radius, 2 * radius, height]))
-        else:
-            radius, height = dimensions
-            # A resting glass touches the support. Shrink only its collision
-            # hull vertically by 1 mm per end to tolerate that intended contact.
-            height -= 2 * contact_margin
-            ET.SubElement(geometry, 'cylinder', radius=str(radius), length=str(height))
-        if tag == 'visual':
-            ET.SubElement(ET.SubElement(body, 'material', name=name), 'color', rgba=_numbers(color))
+    visual = ET.SubElement(link, 'visual')
+    diameter = 2 * glass['radius']
+    ET.SubElement(ET.SubElement(visual, 'geometry'), 'mesh', filename='bartender_glass.stl',
+                  scale=_numbers([diameter, diameter, glass['height']]))
+    ET.SubElement(ET.SubElement(visual, 'material', name='glass'), 'color', rgba='.1 .65 .95 1')
+    # Permit contact with a support face at rest, with 1 mm of solver clearance per end.
+    geometry = ET.SubElement(ET.SubElement(link, 'collision'), 'geometry')
+    ET.SubElement(geometry, 'cylinder', radius=str(glass['radius']), length=str(glass['height']-.002))
     _write_xml(path / (name + '.urdf'), root)
+
+
+def _bar_model(scene, output):
+    root = ET.Element('robot', name='bar')
+    link = ET.SubElement(root, 'link', name='bar')
+    visual = ET.SubElement(link, 'visual')
+    share = Path(get_package_share_directory('fadar_bartender'))
+    mesh = share / scene['environment_mesh']
+    shutil.copyfile(mesh, output / mesh.name)
+    ET.SubElement(ET.SubElement(visual, 'geometry'), 'mesh', filename=mesh.name)
+    ET.SubElement(ET.SubElement(visual, 'material', name='bar'), 'color', rgba='.66 .47 .30 1')
+    for fixture in scene['fixtures']:
+        collision = ET.SubElement(link, 'collision', name=fixture['name'])
+        ET.SubElement(collision, 'origin', xyz=_numbers(fixture['center']))
+        ET.SubElement(ET.SubElement(collision, 'geometry'), 'box', size=_numbers(fixture['size']))
+    _write_xml(output / 'bar.urdf', root)
 
 
 def _obstacle(problem, name, pose):
@@ -171,7 +175,7 @@ def _controls(path, active, state, limits):
     _write_xml(path, controls)
 
 
-def _problem(template, control_file, active, start, goal, limits, glass, pose):
+def _problem(template, control_file, active, start, goal, limits, poses):
     root = ET.fromstring(template)
     root.find('Controls').set('robot', control_file)
     query = root.find('Planner/Queries/Query')
@@ -179,7 +183,8 @@ def _problem(template, control_file, active, start, goal, limits, glass, pose):
     for name in active:
         ET.SubElement(query, 'RobotControl', name=name, init=str(normalize(name, start[name], limits)),
                       goal=str(normalize(name, goal[name], limits)))
-    _obstacle(root, glass, pose)
+    for name, pose in poses.items():
+        _obstacle(root, name, pose)
     return root
 
 
@@ -202,12 +207,12 @@ def _grasped_center(kinematics, state, grasp_height):
 
 
 class _Plan:
-    def __init__(self, scene, output, call):
-        self.scene, self.output, self.call = scene, output, call
-        self.glass = scene['glass']['name']
+    def __init__(self, scene, output):
+        self.scene, self.output = scene, output
         self.grasp_height = scene['glass']['grasp_offset_z']
-        self.pose = [*scene['sections'][scene['glass']['initial_section']]['center'], 0., 0., 0., 1.]
-        self.holding = False
+        self.poses = {item['name']: [*scene['sections'][item['initial_section']]['center'], 0., 0., 0., 1.]
+                      for item in scene['glasses']}
+        self.holding = None
         self.station = 'home'
         self.segments = []
         self.native_names = None
@@ -228,26 +233,36 @@ class _Plan:
             lo[name], hi[name] = float(corners[:, index].min()), float(corners[:, index].max())
         self.limits = create_problem(robot, self.state, lo, hi, output)
         root = ET.parse(output / 'problem.xml').getroot()
-        for f in scene['fixtures']:
-            _object_urdf(output, f['name'], 'box', f['size'], f['rgba'])
-            _obstacle(root, f['name'], [*f['center'], 0., 0., 0., 1.])
-        g = scene['glass']
-        _object_urdf(output, self.glass, 'cylinder', [g['radius'], g['height']], [0.1, .65, .95, 1.], .001)
+        # The BMM2 URDF contains visual CAD only. Cover its 0.3904 m swept radius
+        # and 0.695 m height for base navigation and for sideways docking.
+        reduced_path = output / 'fadar.urdf'
+        reduced = ET.parse(reduced_path).getroot()
+        shape = ET.SubElement(reduced.find("link[@name='base_footprint']"), 'collision', name='bmm2_chassis')
+        ET.SubElement(shape, 'origin', xyz='0 0 .348')
+        ET.SubElement(ET.SubElement(shape, 'geometry'), 'cylinder', radius='.392', length='.696')
+        _write_xml(reduced_path, reduced)
+        _bar_model(scene, output)
+        _obstacle(root, 'bar', [0, 0, 0, 0, 0, 0, 1])
+        share = Path(get_package_share_directory('fadar_bartender'))
+        shutil.copyfile(share / 'meshes/glass.stl', output / 'bartender_glass.stl')
+        initial = ET.SubElement(self.task, 'Initialstate')
+        for name, pose in self.poses.items():
+            _glass_model(output, name, scene['glass'])
+            ET.SubElement(initial, 'Object', object=name).text = _numbers([*pose[:3], 0., 0., 1., 0.])
         self.template = ET.tostring(root)
         visual = _problem(self.template, 'fadar.cntr', NAMES, self.state, self.state,
-                          self.limits, self.glass, self.pose)
+                          self.limits, self.poses)
         _write_xml(output / 'problem.xml', visual)
-        ET.SubElement(ET.SubElement(self.task, 'Initialstate'), 'Object', object=self.glass).text = (
-            _numbers([*self.pose[:3], 0., 0., 1., 0.]))
-        self.call(srv.OpenProblem, problem=str(output / 'problem.xml'), dir=[str(output) + '/'])
-        self.native_names = list(self.call(srv.PathDofNames).dofnames)
+        with _kautham_server(output) as call:
+            call(srv.OpenProblem, problem=str(output / 'problem.xml'), dir=[str(output) + '/'])
+            self.native_names = list(call(srv.PathDofNames).dofnames)
         if set(self.native_names) != set(NAMES):
             raise ValueError(f'Unexpected Kautham model joint names: {self.native_names}')
 
     def _playback(self, names, points):
         kind = 'Transfer' if self.holding else 'Transit'
         if self.block is None or self.block.tag != kind:
-            kwargs = {'object': self.glass, 'robot': 'fadar', 'link': WRIST} if self.holding else {}
+            kwargs = {'object': self.holding, 'robot': 'fadar', 'link': WRIST} if self.holding else {}
             self.block = ET.SubElement(self.task, kind, kwargs)
         for point in points:
             whole = {**self.state, **dict(zip(names, point))}
@@ -265,28 +280,44 @@ class _Plan:
         cntr = prefix + '.cntr'
         problem = self.output / (prefix + '.xml')
         _controls(self.output / cntr, active, start, self.limits)
-        root = _problem(self.template, cntr, active, start, goal, self.limits, self.glass, self.pose)
+        root = _problem(self.template, cntr, active, start, goal, self.limits, self.poses)
         _write_xml(problem, root)
-        self.call(srv.OpenProblem, problem=str(problem), dir=[str(self.output) + '/'])
+        # Kautham 5.4 retains native allocations across OpenProblem calls.
+        # Each refinement has an independent query and all obstacle poses in XML.
+        # Reap its worker before opening the next world, including on exceptions.
+        with _kautham_server(self.output) as call:
+            points, peak_tilt = self.solve_motion(call, label, active, start, goal, problem)
+        self._playback(active, points)
+        self.state = goal
+        segment = {'name': label, 'operation': 'arm' if active == ARM else 'base',
+                   'joint_names': active, 'waypoints': points, 'problem': problem.name}
+        if active == ARM:
+            segment['side'] = 'left'
+        if self.holding:
+            segment['peak_carried_tilt_deg'] = float(np.degrees(peak_tilt))
+        self.segments.append(segment)
+
+    def solve_motion(self, call, label, active, start, goal, problem):
+        call(srv.OpenProblem, problem=str(problem), dir=[str(self.output) + '/'])
         controls = lambda state: [normalize(n, state[n], self.limits) for n in active]
-        self.call(srv.SetRobotsConfig, controls=controls(start))
+        call(srv.SetRobotsConfig, controls=controls(start))
         glass_axis_in_tcp = None
         if self.holding:
-            self.call(srv.AttachObstacle2RobotLink, obstacle_name=self.glass, robot_name='fadar', robot_link_name=WRIST)
-            glass_axis = Rotation.from_quat(self.pose[3:]).as_matrix()[:, 2]
+            call(srv.AttachObstacle2RobotLink, obstacle_name=self.holding, robot_name='fadar', robot_link_name=WRIST)
+            glass_axis = Rotation.from_quat(self.poses[self.holding][3:]).as_matrix()[:, 2]
             glass_axis_in_tcp = _world_tcp(self.kinematics, start)[:3, :3].T @ glass_axis
 
         def check(values, where):
-            reply = self.call(srv.CheckCollision, config=values)
+            reply = call(srv.CheckCollision, config=values)
             if not reply.collisionfree:
                 raise ValueError(f'{label} {where}: {reply.msg}')
         check(controls(start), 'start')
         check(controls(goal), 'goal')
-        self.call(srv.SetControlQuery, 'SetQueryByControlName', control_names=active,
+        call(srv.SetControlQuery, 'SetQueryByControlName', control_names=active,
                   init=controls(start), goal=controls(goal))
-        if not self.call(srv.Solve).is_solved:
+        if not call(srv.Solve).is_solved:
             raise RuntimeError(f'Kautham did not solve {label}')
-        path = self.call(srv.GetPath, only_controlled_joints=True).response
+        path = call(srv.GetPath, only_controlled_joints=True).response
         native = [name for name in self.native_names if name in active]
         data = {'joint_names': native, 'positions': [list(point.v) for point in path]}
         points = validate_path(data, start, goal, self.limits, active).tolist()
@@ -300,39 +331,47 @@ class _Plan:
                 if tilt > CARRY_TILT_LIMIT:
                     raise ValueError(f'{label} waypoint {k}: glass tilts {np.degrees(tilt):.2f} degrees')
                 peak_tilt = max(peak_tilt, tilt)
-        self.call(srv.SetRobotsConfig, controls=controls(goal))
+        call(srv.SetRobotsConfig, controls=controls(goal))
         if self.holding:
-            self.pose = _pose(self.call, self.glass)
-            if np.linalg.norm(np.asarray(self.pose[:3]) - _grasped_center(self.kinematics, goal, self.grasp_height)) > POSE_TOLERANCE:
-                raise ValueError(f'Attached glass does not follow the FADAR TCP in {label}: {self.pose}')
-            self.call(srv.DetachObstacle, obstacle_name=self.glass)
-        self._playback(active, points)
-        self.state = goal
-        segment = {'name': label, 'operation': 'arm' if active == ARM else 'base',
-                   'joint_names': active, 'waypoints': points, 'problem': problem.name}
-        if active == ARM:
-            segment['side'] = 'left'
-        if self.holding:
-            segment['peak_carried_tilt_deg'] = float(np.degrees(peak_tilt))
-        self.segments.append(segment)
+            self.poses[self.holding] = _pose(call, self.holding)
+            if np.linalg.norm(np.asarray(self.poses[self.holding][:3]) - _grasped_center(self.kinematics, goal, self.grasp_height)) > POSE_TOLERANCE:
+                raise ValueError(f'Attached glass does not follow the FADAR TCP in {label}: {self.poses[self.holding]}')
+            call(srv.DetachObstacle, obstacle_name=self.holding)
+        return points, peak_tilt
 
     def section_motion(self, name, section):
         target = self.scene['sections'][section]
         if target['station'] != self.station:
             raise ValueError(f'{section} is not at {self.station}')
-        base = self.scene['stations'][self.station]['base']
-        relative = np.asarray(target['center'], dtype=float) - [base[0], base[1], 0.]
-        relative = rotation([0., 0., 1.], -base[2]) @ relative + [0., 0., self.grasp_height]
-        seed = np.asarray(HOME)
-        above = self.kinematics.ik(relative + [0., 0., CLEARANCE], seed, self.limits)
-        grasp = self.kinematics.ik(relative, above, self.limits)
+        dock = np.asarray(target['dock'])
+        stage = dock.copy()
+        stage[:2] -= .43 * np.asarray(self.scene['stations'][self.station]['normal'])
+        relative = rotation([0., 0., 1.], -dock[2]) @ (
+            np.asarray(target['center']) - [*dock[:2], 0.]) + [0., 0., self.grasp_height]
+        above = relative + [0., 0., .04]
         if name == 'approach_section':
-            self.motion('pregrasp_' + section, ARM, above)
-            self.motion('approach_' + section, ARM, grasp)
+            self.motion('stage_' + section, BASE, stage)
+            # Set the hand height in the aisle before entering a shelf opening.
+            self.reach_upright('pregrasp_' + section, above)
+            self.motion('dock_' + section, BASE, dock)
+            self.reach_upright('approach_' + section, relative)
         else:
-            self.motion('lift_' + section, ARM, above)
+            self.reach_upright('lift_' + section, above)
+            self.motion('undock_' + section, BASE, stage)
             if not self.holding:
                 self.motion('stow_' + section, ARM, HOME)
+
+    def reach_upright(self, label, target):
+        start = np.asarray([self.state[n] for n in ARM])
+        source = self.kinematics.fk(start)[:3, 3]
+        # Short Cartesian increments limit tilt during transitions between the
+        # original upper shelf and the serving counter. Each is solved by OMPL.
+        steps = max(1, int(np.ceil(np.linalg.norm(target - source) / .12))) if self.holding else 1
+        seed = start
+        for i in range(1, steps + 1):
+            point = source + (target - source) * i / steps
+            seed = self.kinematics.ik(point, seed, self.limits)
+            self.motion(f'{label}_{i}' if steps > 1 else label, ARM, seed)
 
     def apply(self, action):
         name, args = action['name'], action['args']
@@ -346,19 +385,27 @@ class _Plan:
                 raise ValueError(f'Unsupported hand: {action}')
             self.section_motion(name, args[-1])
         elif name in ('pick', 'place'):
-            holding = name == 'pick'
+            picking = name == 'pick'
+            glass = args[2]
             section = self.scene['sections'][args[-1]]
-            if self.station != section['station'] or args[2] != self.glass or self.holding == holding:
+            if (self.station != section['station'] or glass not in self.poses or
+                    (self.holding is not None if picking else self.holding != glass)):
                 raise ValueError(f'Invalid grasp state at {action}')
-            if (np.linalg.norm(np.asarray(self.pose[:3]) - section['center']) > POSE_TOLERANCE or
-                    np.linalg.norm(_grasped_center(self.kinematics, self.state, self.grasp_height) - self.pose[:3]) > POSE_TOLERANCE):
-                raise ValueError(f'TCP and glass are not at {args[-1]}: {self.pose}')
-            self.holding = holding
-            self.segments.append({'name': name + '_' + args[-1], 'operation': 'grasp' if holding else 'release',
-                                  'side': 'left', 'object': self.glass, 'section': args[-1], 'pose': list(self.pose)})
+            pose = self.poses[glass]
+            if (np.linalg.norm(np.asarray(pose[:3]) - section['center']) > POSE_TOLERANCE or
+                    np.linalg.norm(_grasped_center(self.kinematics, self.state, self.grasp_height) - pose[:3]) > POSE_TOLERANCE):
+                raise ValueError(f'TCP and {glass} are not at {args[-1]}: {pose}')
+            self.holding = glass if picking else None
+            self.segments.append({'name': f'{name}_{glass}_{args[-1]}', 'operation': 'grasp' if picking else 'release',
+                                  'side': 'left', 'object': glass, 'section': args[-1], 'pose': list(pose)})
         elif name == 'prepare_drink':
-            self.segments.append({'name': name, 'operation': 'prepare', 'object': self.glass,
-                                  'station': self.scene['sections'][args[-1]]['station']})
+            self.segments.append({'name': f'{name}_{args[1]}', 'operation': 'prepare', 'object': args[1],
+                                  'section': args[-1], 'station': self.scene['sections'][args[-1]]['station']})
+        elif name == 'serve_order':
+            self.segments.append({'name': f'serve_{args[3]}', 'operation': 'serve', 'object': args[1],
+                                  'section': args[2], 'order': args[3]})
+        elif name == 'start_next_order':
+            return
         else:
             raise ValueError(f'Unknown bartender action: {name}')
 
@@ -367,14 +414,15 @@ def plan(scene, actions, output):
     """Return position waypoints in metres/radians, planning only in a private Kautham server."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    with _kautham_server(output) as call:
-        planner = _Plan(scene, output, call)
-        for action in actions:
-            planner.apply(action)
-        if planner.holding:
-            raise ValueError('Symbolic plan ended with the glass still held')
-        _write_xml(output / 'task.xml', planner.task)
-        result = {'frame': scene['frame'], 'planner': 'Kautham/omplRRTConnect', 'segments': planner.segments,
-                  'gui_problem': 'problem.xml', 'gui_task': 'task.xml', 'final_glass_pose': planner.pose}
-        (output / 'geometry.json').write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
-        return result
+    planner = _Plan(scene, output)
+    for action in actions:
+        planner.apply(action)
+    if planner.holding:
+        raise ValueError('Symbolic plan ended with the glass still held')
+    _write_xml(output / 'task.xml', planner.task)
+    result = {'frame': scene['frame'], 'scene_sha256': scene_signature(scene), 'planner': 'Kautham/omplRRTConnect', 'segments': planner.segments,
+              'gui_problem': 'problem.xml', 'gui_task': 'task.xml', 'final_glass_poses': planner.poses,
+              'orders': [{'object': s['object'], 'section': s['section']} for s in planner.segments
+                         if s['operation'] == 'serve']}
+    (output / 'geometry.json').write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
+    return result
