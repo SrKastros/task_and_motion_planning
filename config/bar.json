@@ -1,0 +1,23 @@
+{
+  "frame": "odom",
+  "stations": {
+    "home": {"base": [0, 0, 0]},
+    "shelf": {"base": [0, 0.72, 0]},
+    "preparation-table": {"base": [0, -0.24, 0]},
+    "table2": {"base": [0, -1.20, 0]}
+  },
+  "sections": {
+    "shelf_1": {"station": "shelf", "center": [0.62, 1.00, 1.20]},
+    "prep-section1": {"station": "preparation-table", "center": [0.62, 0.04, 1.20]},
+    "table2-left": {"station": "table2", "center": [0.62, -0.92, 1.20]}
+  },
+  "glass": {"name": "glass1", "initial_section": "shelf_1", "radius": 0.025, "height": 0.10, "grasp_offset_z": 0.025},
+  "fixtures": [
+    {"name": "shelf_top", "center": [0.83, 1.00, 1.12], "size": [0.56, 0.80, 0.06], "rgba": [0.47, 0.28, 0.15, 1]},
+    {"name": "shelf_case", "center": [0.93, 1.00, 0.545], "size": [0.32, 0.72, 1.09], "rgba": [0.26, 0.16, 0.10, 1]},
+    {"name": "prep_top", "center": [0.83, 0.04, 1.12], "size": [0.56, 0.80, 0.06], "rgba": [0.38, 0.56, 0.55, 1]},
+    {"name": "prep_case", "center": [0.93, 0.04, 0.545], "size": [0.32, 0.72, 1.09], "rgba": [0.19, 0.32, 0.32, 1]},
+    {"name": "table2_top", "center": [0.83, -0.92, 1.12], "size": [0.56, 0.80, 0.06], "rgba": [0.82, 0.63, 0.34, 1]},
+    {"name": "table2_pedestal", "center": [0.88, -0.92, 0.545], "size": [0.18, 0.32, 1.09], "rgba": [0.29, 0.26, 0.22, 1]}
+  ]
+}

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Solve the installed bartender PDDL and refine its motions in Kautham."""
+
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
+from ament_index_python.packages import get_package_share_directory
+from fadar_bartender.geometry import plan
+from fadar_bartender.task import solve_task
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path, default=Path.home() / "fadar-bartender-plan"
+    )
+    args = parser.parse_args()
+    scene = Path(get_package_share_directory("fadar_bartender")) / "config/bar.json"
+    out = args.output.expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    # The URDF mesh filenames are relative to this directory. Keep the staging
+    # directory beside the destination so those paths survive publication.
+    with (
+        (out / ".plan.lock").open("w") as lock,
+        tempfile.TemporaryDirectory(dir=out.parent) as temp,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        work = Path(temp)
+        actions = solve_task()
+        (work / "symbolic.json").write_text(
+            json.dumps({"actions": actions}, indent=2) + "\n"
+        )
+        try:
+            result = plan(json.loads(scene.read_text()), actions, work)
+        except Exception:
+            if (work / "kautham.log").is_file():
+                shutil.copyfile(work / "kautham.log", out / "kautham-failure.log")
+            raise
+        # Problem XML files refer to sibling files by name. Replace the executable
+        # plan last, after its scene, display task and individual queries are ready.
+        for item in sorted(
+            work.iterdir(), key=lambda path: path.name == "geometry.json"
+        ):
+            item.replace(out / item.name)
+    print(
+        f"{len(actions)} PDDL actions, {len(result['segments'])} execution segments in {out}"
+    )
+
+
+if __name__ == "__main__":
+    main()

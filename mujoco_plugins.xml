@@ -1,0 +1,6 @@
+<library path="bartender_mujoco_glass">
+  <class name="fadar_bartender/MujocoGlass" type="fadar_bartender::MujocoGlass"
+         base_class_type="mujoco_ros2_control_plugins::MuJoCoROS2ControlPluginBase">
+    <description>Observe the free glass and toggle its simulated grasp constraint.</description>
+  </class>
+</library>

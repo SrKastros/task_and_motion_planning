@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>fadar_bartender</name>
+  <version>0.1.0</version>
+  <description>FADAR bartender task and motion planning in Kautham, MuJoCo and Gazebo.</description>
+  <maintainer email="andres.castro@upc.edu">Andres Castro</maintainer>
+  <license>LicenseRef-Unspecified</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <depend>mujoco_vendor</depend>
+  <depend>mujoco_ros2_control_plugins</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>std_srvs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>gz_sim_vendor</depend>
+  <depend>gz_plugin_vendor</depend>
+  <exec_depend>fadar_sim_common</exec_depend>
+  <exec_depend>fadar_mujoco</exec_depend>
+  <exec_depend>fadar_gazebo</exec_depend>
+  <exec_depend>fadar_moveit</exec_depend>
+  <exec_depend>fadar_planning</exec_depend>
+  <exec_depend>fadar_kautham</exec_depend>
+  <exec_depend>kautham_ros</exec_depend>
+  <exec_depend>kautham_ros_interfaces</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
+  <depend>controller_manager_msgs</depend>
+  <exec_depend>franka_msgs</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

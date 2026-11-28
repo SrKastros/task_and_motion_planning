@@ -1,5 +1,0 @@
-int64 index
-float32[] setpos
----
-bool response
-float32[] getpos
