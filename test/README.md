@@ -16,6 +16,7 @@ Para repetir la prueba completa, abre una escena nueva del backend, ejecuta el p
 Para repetir las pruebas PDDL desde la raíz del workspace en el contenedor Jazzy:
 
 ```bash
+colcon build --packages-select fadar_bartender --symlink-install --cmake-args -DBUILD_TESTING=ON
 colcon test --packages-select fadar_bartender
 colcon test-result --test-result-base build/fadar_bartender --verbose
 ```
